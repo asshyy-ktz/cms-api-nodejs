@@ -1,0 +1,236 @@
+// Prisma schema for cms-api-nodejs
+// PostgreSQL with JSONB for dynamic content storage.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ContentStatus {
+  draft
+  in_review
+  published
+  archived
+}
+
+enum ScheduledActionType {
+  publish
+  unpublish
+}
+
+enum ScheduledActionStatus {
+  pending
+  executed
+  failed
+  cancelled
+}
+
+enum WebhookDeliveryStatus {
+  pending
+  success
+  failed
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  name         String?
+  roleId       String   @map("role_id")
+  role         Role     @relation(fields: [roleId], references: [id])
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  publishedEntries ContentEntry[]  @relation("PublishedBy")
+  createdVersions  ContentVersion[] @relation("VersionAuthor")
+
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  name        String   @unique // admin, editor, author, viewer
+  permissions String[] // e.g. content.create, content.publish, content-type.manage
+  createdAt   DateTime @default(now()) @map("created_at")
+  users       User[]
+
+  @@map("roles")
+}
+
+model ContentType {
+  id            String   @id @default(uuid())
+  name          String
+  slug          String   @unique
+  description   String?
+  fieldsSchema  Json     @map("fields_schema") // array of field definitions
+  isPublished   Boolean  @default(false) @map("is_published")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  entries ContentEntry[]
+
+  @@map("content_types")
+}
+
+model ContentEntry {
+  id             String        @id @default(uuid())
+  contentTypeId  String        @map("content_type_id")
+  contentType    ContentType   @relation(fields: [contentTypeId], references: [id], onDelete: Cascade)
+  slug           String
+  status         ContentStatus @default(draft)
+  locale         String        @default("en")
+  data           Json          @map("data_json")
+  seoTitle       String?       @map("seo_title")
+  seoDescription String?       @map("seo_description")
+  seoSlug        String?       @map("seo_slug")
+  publishedAt    DateTime?     @map("published_at")
+  publishedById  String?       @map("published_by")
+  publishedBy    User?         @relation("PublishedBy", fields: [publishedById], references: [id])
+  deletedAt      DateTime?     @map("deleted_at")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  versions         ContentVersion[]
+  outgoingRelations ContentRelation[] @relation("SourceEntry")
+  incomingRelations ContentRelation[] @relation("TargetEntry")
+  scheduledActions ScheduledAction[]
+
+  @@unique([slug, contentTypeId, locale])
+  @@index([contentTypeId, status, locale])
+  @@map("content_entries")
+}
+
+model ContentVersion {
+  id            String        @id @default(uuid())
+  entryId       String        @map("entry_id")
+  entry         ContentEntry  @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  versionNumber Int           @map("version_number")
+  data          Json          @map("data_json")
+  status        ContentStatus
+  createdById   String?       @map("created_by")
+  createdBy     User?         @relation("VersionAuthor", fields: [createdById], references: [id])
+  changeMessage String?       @map("change_message")
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  @@unique([entryId, versionNumber])
+  @@index([entryId, versionNumber])
+  @@map("content_versions")
+}
+
+model ContentRelation {
+  id           String       @id @default(uuid())
+  sourceEntryId String      @map("source_entry_id")
+  sourceEntry  ContentEntry @relation("SourceEntry", fields: [sourceEntryId], references: [id], onDelete: Cascade)
+  targetEntryId String      @map("target_entry_id")
+  targetEntry  ContentEntry @relation("TargetEntry", fields: [targetEntryId], references: [id], onDelete: Cascade)
+  fieldName    String       @map("field_name")
+
+  @@unique([sourceEntryId, targetEntryId, fieldName])
+  @@index([sourceEntryId])
+  @@index([targetEntryId])
+  @@map("content_relations")
+}
+
+model MediaFolder {
+  id       String        @id @default(uuid())
+  name     String
+  parentId String?       @map("parent_id")
+  parent   MediaFolder?  @relation("FolderTree", fields: [parentId], references: [id])
+  children MediaFolder[] @relation("FolderTree")
+  media    Media[]
+  createdAt DateTime     @default(now()) @map("created_at")
+
+  @@map("media_folders")
+}
+
+model Media {
+  id           String   @id @default(uuid())
+  filename     String
+  mimeType     String   @map("mime_type")
+  size         Int
+  url          String
+  thumbnailUrl String?  @map("thumbnail_url")
+  altText      String?  @map("alt_text")
+  folderId     String?  @map("folder_id")
+  folder       MediaFolder? @relation(fields: [folderId], references: [id])
+  metadata     Json?    @map("metadata_json") // dimensions, thumbnails map, etc.
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([folderId])
+  @@map("media")
+}
+
+model Locale {
+  code      String   @id // en, es, fr, ar
+  name      String
+  isDefault Boolean  @default(false) @map("is_default")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("locales")
+}
+
+model Webhook {
+  id        String   @id @default(uuid())
+  name      String
+  url       String
+  events    String[] // content.published, content.updated, ...
+  secret    String
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  deliveries WebhookDelivery[]
+
+  @@map("webhooks")
+}
+
+model WebhookDelivery {
+  id           String                @id @default(uuid())
+  webhookId    String                @map("webhook_id")
+  webhook      Webhook               @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  event        String
+  payload      Json
+  status       WebhookDeliveryStatus @default(pending)
+  attempts     Int                   @default(0)
+  responseCode Int?                  @map("response_code")
+  error        String?
+  createdAt    DateTime              @default(now()) @map("created_at")
+  deliveredAt  DateTime?             @map("delivered_at")
+
+  @@index([webhookId])
+  @@map("webhook_deliveries")
+}
+
+model ApiKey {
+  id          String   @id @default(uuid())
+  name        String
+  keyHash     String   @unique @map("key_hash")
+  keyPrefix   String   @map("key_prefix") // first chars for identification
+  permissions String[] // e.g. delivery.read, delivery.search
+  isActive    Boolean  @default(true) @map("is_active")
+  lastUsedAt  DateTime? @map("last_used_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@map("api_keys")
+}
+
+model ScheduledAction {
+  id          String                @id @default(uuid())
+  entryId     String                @map("entry_id")
+  entry       ContentEntry          @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  action      ScheduledActionType
+  scheduledAt DateTime              @map("scheduled_at")
+  status      ScheduledActionStatus @default(pending)
+  jobId       String?               @map("job_id")
+  executedAt  DateTime?             @map("executed_at")
+  error       String?
+  createdAt   DateTime              @default(now()) @map("created_at")
+
+  @@index([entryId])
+  @@index([status, scheduledAt])
+  @@map("scheduled_actions")
+}
